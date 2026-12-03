@@ -1664,7 +1664,7 @@
                                 style: 'font-family: inherit; pointer-events: none;' });
         var hint1 = el('tspan', { dy: 0 }, hint), hint2 = el('tspan', { dy: 19 }, hint);
         hint1.textContent = '쌓인 눈을 꾹 누른 채 옆으로 밀어 보세요';
-        hint2.textContent = '눈덩이를 굴려서 차곡차곡 쌓을 수 있어요 ☃';
+        hint2.textContent = '눈덩이는 집어 들어 다른 눈덩이 위에 쌓을 수 있어요 ☃';
 
         function makeBall(parent) {
           var g = el('g', { opacity: 0 }, parent);
@@ -1788,45 +1788,65 @@
         host.addEventListener('pointerdown', function (e) {
           if (!live || drag) return;
           var pt = local(e);
-          if (pt.y < GY - 90 || pt.x > snowLeft()) return;
-          // 바닥에 혼자 놓인 눈덩이를 누르면 다시 굴릴 수 있음
-          var pick = null;
+          // 1) 눈덩이(무더기 맨 위 것)를 누르면 집어 들 수 있음 — 손가락으로도 잡기 쉽게 판정을 넉넉히
+          var pick = null, best = 1e9;
           piles.forEach(function (p) {
-            if (p.balls.length === 1 && !p.wobble && Math.hypot(pt.x - p.x, pt.y - pileY(p, 0)) < p.balls[0].r + 8) pick = p;
+            if (p.wobble || p.hop) return;
+            var top = p.balls.length - 1, r = p.balls[top].r, dd = Math.hypot(pt.x - p.x, pt.y - pileY(p, top));
+            if (dd < r + 14 && dd < best) { best = dd; pick = p; }
           });
-          var ball;
-          if (pick) { ball = pick.balls[0]; piles.splice(piles.indexOf(pick), 1); pt.x = pick.x; }
-          else { ball = newBall(6 * k); }
-          drag = { ball: ball, x: clamp(pt.x, ball.r, snowLeft() - ball.r), id: e.pointerId, moved: 0 };
+          var ball, cy, isNew = false;
+          if (pick) {
+            var ti = pick.balls.length - 1;
+            cy = pileY(pick, ti); ball = pick.balls.pop(); pt.x = pick.x;
+            if (!pick.balls.length) piles.splice(piles.indexOf(pick), 1);
+          } else {
+            // 2) 빈 바닥 눈을 누르면 새 눈덩이를 굴리기 시작
+            if (pt.y < GY - 70 || pt.x > snowLeft()) return;
+            ball = newBall(6 * k); cy = GY - ball.r + 2; isNew = true;
+          }
+          drag = { ball: ball, x: clamp(pt.x, ball.r, snowLeft() - ball.r), y: cy, oy: cy - pt.y, id: e.pointerId, moved: 0, isNew: isNew };
           try { host.setPointerCapture(e.pointerId); } catch (err) {}
           host.classList.add('dragging');
           if (hintState === 1) hintState = 2;
         });
         host.addEventListener('pointermove', function (e) {
           if (!drag || e.pointerId !== drag.id) return;
-          var nx = clamp(local(e).x, drag.ball.r, snowLeft() - drag.ball.r), b = drag.ball;
-          var dx = nx - drag.x, c0 = colOf(drag.x), c1 = colOf(nx), st = c1 > c0 ? 1 : -1;
-          for (var c = c0 + st; c1 !== c0 && c !== c1 + st; c += st) {   // 지나간 칸의 눈을 모아 눈덩이가 커짐
-            if (b.r < MAX_R * k && depth[c] > .3) {
-              var take = depth[c] * .55; depth[c] -= take;
-              b.r = Math.min(MAX_R * k, Math.sqrt(b.r * b.r + take * COL * .5));
+          var pt = local(e), b = drag.ball;
+          var nx = clamp(pt.x, b.r, snowLeft() - b.r);
+          var floor = GY - b.r + 2, ny = clamp(pt.y + drag.oy, -40, floor);
+          var dx = nx - drag.x, onGround = ny >= floor - 3;
+          if (onGround) {   // 바닥에서 밀면 굴러가며 지나간 칸의 눈을 모아 커짐
+            var c0 = colOf(drag.x), c1 = colOf(nx), st = c1 > c0 ? 1 : -1;
+            for (var c = c0 + st; c1 !== c0 && c !== c1 + st; c += st) {
+              if (b.r < MAX_R * k && depth[c] > .3) {
+                var take = depth[c] * .55; depth[c] -= take;
+                b.r = Math.min(MAX_R * k, Math.sqrt(b.r * b.r + take * COL * .5));
+              }
             }
+            b.rot += dx / b.r; ny = GY - b.r + 2;
+          } else {
+            b.rot += dx / b.r * .3;   // 들고 있을 때는 살짝만 돌아감
           }
-          b.rot += dx / b.r; drag.moved += Math.abs(dx); drag.x = nx;
+          drag.moved += Math.abs(dx) + Math.abs(ny - drag.y); drag.x = nx; drag.y = ny;
         });
         function release(e) {
           if (!drag || (e && e.pointerId !== drag.id)) return;
-          var b = drag.ball, x = drag.x, target = null;
-          piles.forEach(function (p) { if (!p.wobble && Math.abs(p.x - x) < p.balls[0].r + b.r * .6) target = p; });
+          var b = drag.ball, x = drag.x, y = drag.y, target = null, best = 1e9;
+          piles.forEach(function (p) {
+            var dd = Math.abs(p.x - x);
+            if (!p.wobble && dd < p.balls[0].r + b.r * .7 && dd < best) { best = dd; target = p; }
+          });
           if (target) {   // 다른 눈덩이 위로 폴짝 올라감
             target.balls.push(b);
-            target.hop = { i: target.balls.length - 1, t: 0, fx: x, fy: GY - b.r + 2 };
+            target.hop = { i: target.balls.length - 1, t: 0, fx: x, fy: y, arc: y > pileY(target, target.balls.length - 1) ? 30 : 8 };
             if (target.balls.length >= STACK_LIMIT || pileY(target, target.balls.length - 1) - b.r < -30) target.wobble = .001;
             if (hintState < 3) hintState = 3;
-          } else if (b.r < 8 * k && drag.moved < 6) {
-            b.v.g.remove();                                    // 굴리지 않고 톡 누르기만 하면 만들지 않음
-          } else {
-            piles.push({ x: x, balls: [b] });
+          } else if (drag.isNew && b.r < 8 * k && drag.moved < 6) {
+            b.v.g.remove();                                    // 새로 누르기만 하고 굴리지 않았으면 만들지 않음
+          } else {             // 빈 곳에 놓으면 바닥으로 톡 떨어짐
+            var np = { x: x, balls: [b], hop: { i: 0, t: 0, fx: x, fy: y, arc: 0 } };
+            piles.push(np);
             if (piles.length > MAX_PILES) topple(piles[0]);
           }
           drag = null; host.classList.remove('dragging');
@@ -1850,7 +1870,7 @@
               var x = p.x, y = pileY(p, i);
               if (p.hop && p.hop.i === i) {
                 var q = easeOut(p.hop.t);
-                x = p.hop.fx + (p.x - p.hop.fx) * q; y = p.hop.fy + (y - p.hop.fy) * q - Math.sin(Math.PI * p.hop.t) * 30;
+                x = p.hop.fx + (p.x - p.hop.fx) * q; y = p.hop.fy + (y - p.hop.fy) * q - Math.sin(Math.PI * p.hop.t) * (p.hop.arc === undefined ? 30 : p.hop.arc);
               }
               if (tilt) {   // 흔들흔들
                 var rad = tilt * Math.PI / 180, ox = x - p.x, oy = y - GY;
@@ -1875,7 +1895,7 @@
               debris.splice(j, 1);
             }
           }
-          if (drag) setBall(drag.ball.v, drag.x, GY - drag.ball.r + 2, drag.ball.r, drag.ball.rot, 1);
+          if (drag) setBall(drag.ball.v, drag.x, drag.y, drag.ball.r, drag.ball.rot, 1);
 
           // 안내 문구 : 놀이가 열리면 나타났다가, 처음 쌓으면 사라짐
           var ho = parseFloat(hint.getAttribute('opacity')) || 0;
